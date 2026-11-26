@@ -122,16 +122,119 @@ def k_anonymity_for_pseudonym(pseudonym_id: int) -> list[dict[str, Any]]:
 
 
 def risk_scan_for_watermark(watermark_id: int) -> list[dict[str, Any]]:
-    """给定水印记录，返回关联的风险扫描结果。"""
+    """给定水印记录，返回**同一关联样本**的扫描结果。
+
+    检测面板与溯源入口共用这一份样本关联：只返回扫描任务
+    「关联样本标识」与水印记录完全一致的报告，同一数据集导出的
+    其他样本（例如样本乙）的扫描结论不得出现在样本甲的凭据里。
+    """
     row = store.find("watermark", watermark_id)
     if not row:
         return []
+    sample_key = str(row.get("关联样本标识", "")).strip()
+    if not sample_key:
+        return []
     scans = store.rows("risk_scan")
-    results: list[dict[str, Any]] = []
-    for s in scans:
-        if s.get("status") in ("已完成", "扫描中"):
-            results.append(s)
-    return results
+    return [
+        s for s in scans
+        if str(s.get("关联样本标识", "")).strip().casefold() == sample_key.casefold()
+        and s.get("status") in ("已完成", "已确认", "扫描中")
+    ]
+
+
+# 已产出正式结论、可作为检测/溯源凭据的扫描状态。
+EFFECTIVE_SCAN_STATUSES = ("已完成", "已确认")
+
+
+def _is_high_risk(level: Any) -> bool:
+    """风险等级以包含「高」字判定为高风险（如「高」「暂定为高」）。"""
+    return "高" in str(level or "")
+
+
+def completed_scans_for_sample(sample_key: str) -> list[dict[str, Any]]:
+    """返回某样本全部已出具结论的扫描报告，按扫描 ID（即出具先后）排序。"""
+    key = str(sample_key or "").strip().casefold()
+    if not key:
+        return []
+    scans = store.rows("risk_scan")
+    reports = [
+        s for s in scans
+        if str(s.get("关联样本标识", "")).strip().casefold() == key
+        and s.get("status") in EFFECTIVE_SCAN_STATUSES
+    ]
+    return sorted(reports, key=lambda s: int(s.get("id", 0)))
+
+
+def verify_scan_sample(scan_id: int, sample_key: str) -> dict[str, Any] | None:
+    """核对某份扫描报告是否属于指定样本，跨样本引用一律返回 None。"""
+    scan = store.find("risk_scan", scan_id)
+    if scan is None:
+        return None
+    if str(scan.get("关联样本标识", "")).strip().casefold() != str(sample_key or "").strip().casefold():
+        return None
+    return scan
+
+
+def sample_risk_credential(sample_key: str) -> dict[str, Any]:
+    """扫描服务核对**具体样本**后出具的样本风险凭据。
+
+    同一样本复扫可能给出与首份报告不同的结论，这里同时返回首份
+    报告（原报告）、最新报告、结论是否冲突以及溯源路由，页面据此
+    表明本次的确切依据，而不是笼统展示一份扫描记录。
+    """
+    reports = completed_scans_for_sample(sample_key)
+    first_report = reports[0] if reports else None
+    latest_report = reports[-1] if reports else None
+    latest_level = str(latest_report.get("风险等级", "")) if latest_report else ""
+    high_risk = bool(latest_report) and _is_high_risk(latest_level)
+    first_level = str(first_report.get("风险等级", "")) if first_report else ""
+    conflict = bool(reports) and _is_high_risk(latest_level) != _is_high_risk(first_level)
+
+    if not reports:
+        route = "不可溯源"
+        can_trace = False
+        message = "该样本尚无已完成的扫描报告，不能借用其他样本的结论，请先完成本样本扫描"
+    elif high_risk:
+        route = "人工复核"
+        can_trace = False
+        message = f"最新报告{latest_report.get('报告编号', '')}结论为高风险，须转人工复核，暂不能发起普通溯源"
+    else:
+        route = "普通溯源"
+        can_trace = True
+        message = f"最新报告{latest_report.get('报告编号', '')}结论为{latest_level or '非高'}风险，可发起普通溯源"
+
+    return {
+        "关联样本标识": sample_key,
+        "reports": reports,
+        "report_count": len(reports),
+        "first_report": first_report,
+        "latest_report": latest_report,
+        "latest_risk_level": latest_level,
+        "high_risk": high_risk,
+        "conflict": conflict,
+        "route": route,
+        "can_trace": can_trace,
+        "message": message,
+    }
+
+
+def watermark_risk_credential(watermark_id: int) -> dict[str, Any] | None:
+    """水印检测工作台与溯源入口共用的凭据：绑定样本 + 该样本的扫描结论。"""
+    row = store.find("watermark", watermark_id)
+    if not row:
+        return None
+    sample_key = str(row.get("关联样本标识", "")).strip()
+    credential = sample_risk_credential(sample_key)
+    credential.update({
+        "watermark_id": row.get("id"),
+        "水印编号": row.get("水印编号"),
+        "目标数据集": row.get("目标数据集"),
+        "检测依据报告编号": row.get("检测依据报告编号"),
+        "检测依据扫描ID": row.get("检测依据扫描ID"),
+        "检测时风险等级": row.get("检测时风险等级"),
+        "watermark_status": row.get("status"),
+    })
+    return credential
 
 
 def classify_tags_for_deploy(deploy_policy_id: int) -> list[dict[str, Any]]:

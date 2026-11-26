@@ -29,3 +29,5 @@ class EntryPayload(BaseModel):
 class ActionPayload(BaseModel):
     action: str
     remark: str | None = None
+    # 指定本次动作所依据的扫描任务 ID；为空时由领域服务按样本自行选取。
+    report_id: int | None = None

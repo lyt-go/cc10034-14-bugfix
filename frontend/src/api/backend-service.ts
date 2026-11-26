@@ -1,6 +1,6 @@
 import { request } from './client'
 import { moduleMeta } from '@/data/modules'
-import type { ActionResult, EntryRow, OverviewResult, PageResult } from '@/data/types'
+import type { ActionResult, EntryRow, OverviewResult, PageResult, RiskCredential } from '@/data/types'
 
 export { moduleMeta }
 
@@ -29,11 +29,19 @@ export async function runAction(
   key: string,
   id: number,
   action: string,
+  reportId?: number,
 ): Promise<ActionResult> {
   const response = await request(`/api/${key}/${id}/actions`, {
     method: 'POST',
-    body: JSON.stringify({ action }),
+    body: JSON.stringify({ action, report_id: reportId ?? null }),
   })
+  return await response.json()
+}
+
+/** 检测面板与溯源入口共用：按水印绑定的具体样本拉取风险凭据。 */
+export async function loadRiskCredential(watermarkId: number): Promise<RiskCredential> {
+  const response = await request(`/api/cross/watermark/${watermarkId}/risk-credential`)
+  if (!response.ok) throw new Error('样本风险凭据读取失败')
   return await response.json()
 }
 

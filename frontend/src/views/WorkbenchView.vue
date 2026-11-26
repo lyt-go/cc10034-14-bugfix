@@ -60,6 +60,15 @@
             >
               {{ action }}
             </button>
+            <button
+              v-if="meta.key === 'watermark'"
+              class="link"
+              type="button"
+              :data-testid="`credential-${row.id}`"
+              @click="openCredential(row)"
+            >
+              样本风险凭据
+            </button>
           </td>
         </tr>
         <tr v-if="!rows.length">
@@ -86,6 +95,14 @@
       </form>
     </div>
 
+    <RiskCredentialPanel
+      v-if="meta.key === 'watermark' && credential"
+      :credential="credential"
+      :watermark-id="credential.watermark_id"
+      @close="credential = null"
+      @trace="startTraceFromCredential"
+    />
+
     <footer class="page-foot">
       <span>共 {{ total }} 条{{ meta.name }}记录</span>
       <span v-if="errorMessage" class="error-text">{{ errorMessage }}</span>
@@ -100,10 +117,12 @@ import {
   createEntry,
   downloadEntries,
   listEntries,
+  loadRiskCredential,
   moduleMeta,
   runAction as applyAction,
 } from '@/api/backend-service'
-import type { EntryRow } from '@/data/types'
+import type { EntryRow, RiskCredential } from '@/data/types'
+import RiskCredentialPanel from './RiskCredentialPanel.vue'
 
 const props = defineProps<{ moduleKey: string }>()
 const meta = moduleMeta(props.moduleKey)
@@ -115,6 +134,7 @@ const filterFields = meta.fields.slice(0, 3)
 const showCreate = ref(false)
 const creating = ref(false)
 const createValues = ref<Record<string, string>>({})
+const credential = ref<RiskCredential | null>(null)
 const stats = computed(() => [
   { label: meta.metrics[0], value: total.value },
   { label: meta.metrics[1], value: rows.value.filter((row) => row.status === meta.statuses[1]).length },
@@ -171,8 +191,38 @@ async function runAction(action: string, row: EntryRow) {
     const result = await applyAction(meta.key, Number(row.id), action)
     if (!result.ok) throw new Error(result.message)
     await reload()
+    if (meta.key === 'watermark') await refreshCredential(Number(row.id))
   } catch (error) {
     errorMessage.value = error instanceof Error ? error.message : '操作失败'
+  }
+}
+
+async function openCredential(row: EntryRow) {
+  errorMessage.value = ''
+  try {
+    credential.value = await loadRiskCredential(Number(row.id))
+  } catch (error) {
+    errorMessage.value = error instanceof Error ? error.message : '样本风险凭据读取失败'
+  }
+}
+
+async function refreshCredential(watermarkId: number) {
+  try {
+    credential.value = await loadRiskCredential(watermarkId)
+  } catch {
+    credential.value = null
+  }
+}
+
+async function startTraceFromCredential(watermarkId: number) {
+  errorMessage.value = ''
+  try {
+    const result = await applyAction('watermark', watermarkId, '标记溯源')
+    if (!result.ok) throw new Error(result.message)
+    await reload()
+    await refreshCredential(watermarkId)
+  } catch (error) {
+    errorMessage.value = error instanceof Error ? error.message : '溯源操作失败'
   }
 }
 

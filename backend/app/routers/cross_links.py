@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException
 
 from app.services.cross_service import (
     mask_rules_for_classify,
@@ -14,6 +14,7 @@ from app.services.cross_service import (
     consent_for_grant,
     k_anonymity_for_pseudonym,
     risk_scan_for_watermark,
+    watermark_risk_credential,
     classify_tags_for_deploy,
     gradient_config_for_federated,
     cross_module_summary,
@@ -72,8 +73,24 @@ def link_pseudo_k(pseudonym_id: int) -> dict[str, Any]:
 
 @router.get("/link/watermark+risk_scan/{watermark_id}")
 def link_watermark_risk(watermark_id: int) -> dict[str, Any]:
+    """水印样本绑定的扫描报告（严格同一样本），并附带样本风险凭据。"""
     scans = risk_scan_for_watermark(watermark_id)
-    return {"watermark_id": watermark_id, "risk_scans": scans, "count": len(scans)}
+    credential = watermark_risk_credential(watermark_id)
+    return {
+        "watermark_id": watermark_id,
+        "risk_scans": scans,
+        "count": len(scans),
+        "credential": credential,
+    }
+
+
+@router.get("/watermark/{watermark_id}/risk-credential")
+def watermark_credential(watermark_id: int) -> dict[str, Any]:
+    """检测面板与溯源入口共用的样本风险凭据（同一份样本关联）。"""
+    credential = watermark_risk_credential(watermark_id)
+    if credential is None:
+        raise HTTPException(status_code=404, detail=f"水印记录 {watermark_id} 不存在或已归档")
+    return credential
 
 
 @router.get("/link/deploy_policy+classify_tag/{deploy_policy_id}")
